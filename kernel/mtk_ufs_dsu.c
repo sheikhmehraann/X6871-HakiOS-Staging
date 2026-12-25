@@ -202,7 +202,7 @@ ufs_read_blocks_once(uint8_t lun, uint64_t lba, uint32_t count, void *dst, uint8
 	utrd_buf[4] = (uint32_t)(ucd_pa & 0xffffffffu);
 	utrd_buf[5] = (uint32_t)(ucd_pa >> 32);
 	utrd_buf[6] = ((UCD_RESPONSE / 4) & 0xffffu) | (((UCD_RESPONSE / 4) & 0xffffu) << 16);
-	utrd_buf[7] = (1u << 16) | (UCD_PRDT / 4);
+	utrd_buf[7] = ((UCD_PRDT / 4) << 16) | 1u;
 
 	flush_dcache((vm_offset_t)ucd_buf, 2048, 0);
 	flush_dcache((vm_offset_t)utrd_buf, 64, 0);
