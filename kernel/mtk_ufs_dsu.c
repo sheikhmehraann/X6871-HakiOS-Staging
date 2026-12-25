@@ -26,11 +26,17 @@ extern void flush_dcache(vm_offset_t va, unsigned length, int phys);
 #define UFS_SECTOR          4096u
 #define UFS_MAX_BLOCKS      64u
 
+#define UFSHC_IS            0x20u
 #define UFSHC_HCS           0x30u
+#define UFSHC_HCE           0x34u
 #define UFSHC_UTRLBA        0x50u
 #define UFSHC_UTRLBAU       0x54u
 #define UFSHC_UTRLDBR       0x58u
 #define UFSHC_UTRLRSR       0x60u
+#define UFSHC_UICCMD        0x90u
+#define UFSHC_UICCMDARG1    0x94u
+#define UFSHC_UICCMDARG2    0x98u
+#define UFSHC_UICCMDARG3    0x9cu
 
 #define UTRD_CT_UFS         (1u << 28)
 #define UTRD_DD_IN          (2u << 25)
@@ -106,7 +112,59 @@ le32(const uint8_t *p)
 }
 
 static bool
-ufs_read_blocks(uint8_t lun, uint64_t lba, uint32_t count, void *dst)
+ufs_init_link(void)
+{
+	if (!(ufs_rd(UFSHC_HCE) & 1u)) {
+		ufs_wr(UFSHC_HCE, 1u);
+		for (uint32_t i = 0; i < 1000000u; i++) {
+			if (ufs_rd(UFSHC_HCE) & 1u) {
+				break;
+			}
+			delay(1);
+		}
+		if (!(ufs_rd(UFSHC_HCE) & 1u)) {
+			printf("ufs_dsu: HCE timeout\n");
+			return false;
+		}
+	}
+	if (!(ufs_rd(UFSHC_HCS) & 1u)) {
+		for (int attempt = 0; attempt < 3; attempt++) {
+			for (uint32_t i = 0; i < 100000u; i++) {
+				if (ufs_rd(UFSHC_HCS) & (1u << 3)) {
+					break;
+				}
+				delay(1);
+			}
+			ufs_wr(UFSHC_IS, ufs_rd(UFSHC_IS));
+			ufs_wr(UFSHC_UICCMDARG1, 0);
+			ufs_wr(UFSHC_UICCMDARG2, 0);
+			ufs_wr(UFSHC_UICCMDARG3, 0);
+			ufs_wr(UFSHC_UICCMD, 0x16u);
+			for (uint32_t i = 0; i < 1000000u; i++) {
+				if (ufs_rd(UFSHC_IS) & (1u << 10)) {
+					break;
+				}
+				delay(1);
+			}
+			ufs_wr(UFSHC_IS, (1u << 10));
+			if ((ufs_rd(UFSHC_UICCMDARG2) & 0xffu) == 0 && (ufs_rd(UFSHC_HCS) & 1u)) {
+				break;
+			}
+			delay(10000);
+		}
+	}
+	for (uint32_t i = 0; i < 1000000u; i++) {
+		if ((ufs_rd(UFSHC_HCS) & 0x7u) == 0x7u) {
+			return true;
+		}
+		delay(1);
+	}
+	printf("ufs_dsu: link/ready timeout HCS=0x%x\n", ufs_rd(UFSHC_HCS));
+	return false;
+}
+
+static bool
+ufs_read_blocks_once(uint8_t lun, uint64_t lba, uint32_t count, void *dst, uint8_t *scsi_status)
 {
 	uint32_t bytes = count * UFS_SECTOR;
 	uint8_t *cmd = ucd_buf;
@@ -166,10 +224,30 @@ ufs_read_blocks(uint8_t lun, uint64_t lba, uint32_t count, void *dst)
 	ufs_dcache_inv((vm_offset_t)dma_buf, bytes);
 
 	if ((utrd_buf[2] & 0xffu) != 0) {
+		*scsi_status = 0xff;
+		return false;
+	}
+	*scsi_status = ucd_buf[UCD_RESPONSE + 7];
+	if (*scsi_status != 0) {
 		return false;
 	}
 	memcpy(dst, dma_buf, bytes);
 	return true;
+}
+
+static bool
+ufs_read_blocks(uint8_t lun, uint64_t lba, uint32_t count, void *dst)
+{
+	uint8_t st = 0;
+	for (int retry = 0; retry < 5; retry++) {
+		if (ufs_read_blocks_once(lun, lba, count, dst, &st)) {
+			return true;
+		}
+		if (st != 0x02) {
+			break;
+		}
+	}
+	return false;
 }
 
 static bool
@@ -218,9 +296,55 @@ find_gpt_part(uint8_t lun, const char *want, uint64_t *out_lba, uint64_t *out_bl
 }
 
 static bool
+parse_dsu_ext_arg(void)
+{
+	char arg[256];
+	if (!PE_parse_boot_argn("dsu_ext", arg, sizeof(arg))) {
+		return false;
+	}
+	const char *p = arg;
+	uint32_t idx = 0;
+	uint64_t total = 0;
+	while (*p && idx < DSU_MAX_EXTENTS) {
+		uint64_t sec = 0, cnt = 0;
+		while (*p >= '0' && *p <= '9') {
+			sec = sec * 10 + (uint64_t)(*p++ - '0');
+		}
+		if (*p != ':') {
+			break;
+		}
+		p++;
+		while (*p >= '0' && *p <= '9') {
+			cnt = cnt * 10 + (uint64_t)(*p++ - '0');
+		}
+		if (cnt == 0) {
+			break;
+		}
+		dsu_extents[idx].sector = sec;
+		dsu_extents[idx].count = cnt;
+		total += cnt * 512ULL;
+		idx++;
+		if (*p == ',') {
+			p++;
+		} else {
+			break;
+		}
+	}
+	if (idx == 0 || total == 0) {
+		return false;
+	}
+	dsu_extent_count = idx;
+	dsu_total_bytes = total;
+	return true;
+}
+
+static bool
 find_dsu_extents(void)
 {
 	uint64_t meta_lba = 0, meta_blocks = 0;
+	if (!ufs_init_link()) {
+		return false;
+	}
 	printf("ufs_dsu: HCS=0x%x UTRLRSR=0x%x\n", ufs_rd(UFSHC_HCS), ufs_rd(UFSHC_UTRLRSR));
 	if (!find_gpt_part(ufs_lun, "metadata", &meta_lba, &meta_blocks) ||
 	    !find_gpt_part(ufs_lun, "userdata", &userdata_lba, &userdata_blocks)) {
@@ -228,6 +352,10 @@ find_dsu_extents(void)
 		return false;
 	}
 	printf("ufs_dsu: meta=%llu+%llu userdata=%llu+%llu\n", meta_lba, meta_blocks, userdata_lba, userdata_blocks);
+	if (parse_dsu_ext_arg()) {
+		printf("ufs_dsu: using dsu_ext boot-arg (%u extents)\n", dsu_extent_count);
+		return true;
+	}
 	uint8_t *buf = kalloc_data(UFS_SECTOR * 16, Z_WAITOK);
 	if (buf == NULL) {
 		return false;
