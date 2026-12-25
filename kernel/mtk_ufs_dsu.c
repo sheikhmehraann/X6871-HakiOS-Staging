@@ -18,6 +18,8 @@
 #include <sys/uio.h>
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
+#define VM_WIMG_WCOMB           0x6
 extern addr64_t kvtophys(vm_offset_t addr);
 extern void flush_dcache(vm_offset_t va, unsigned length, int phys);
 
@@ -228,7 +230,7 @@ ufs_device_init(void)
 	}
 	ufs_io_zero(ucd_buf, 2048);
 	ucd_buf[0] = 0x16u; /* QUERY SET_FLAG fDeviceInit */
-	ucd_buf[1] = 0x81u; /* Standard Write Request */
+	ucd_buf[5] = 0x81u; /* Standard Write Request */
 	ucd_buf[12] = 0x06u;
 	ucd_buf[13] = 0x01u;
 	ufs_io_zero(utrd_buf, 32);
@@ -242,7 +244,7 @@ ufs_device_init(void)
 	for (int i = 0; i < 100; i++) {
 		ufs_io_zero(ucd_buf, 2048);
 		ucd_buf[0] = 0x16u; /* QUERY READ_FLAG fDeviceInit */
-		ucd_buf[1] = 0x01u; /* Standard Read Request */
+		ucd_buf[5] = 0x01u; /* Standard Read Request */
 		ucd_buf[12] = 0x05u;
 		ucd_buf[13] = 0x01u;
 		ufs_io_zero(utrd_buf, 32);
@@ -630,7 +632,7 @@ mtk_emmc_root(dev_t *root)
 		return 0;
 	}
 	ufshc = ml_io_map(UFSHC_PHYS, UFSHC_SIZE);
-	vm_offset_t dma_va = ml_io_map(UFS_DMA_PHYS, UFS_DMA_TOTAL);
+	vm_offset_t dma_va = ml_io_map_unmappable(UFS_DMA_PHYS, UFS_DMA_TOTAL, VM_WIMG_WCOMB);
 	if (!ufshc || !dma_va) {
 		return ENXIO;
 	}
