@@ -105,7 +105,7 @@ static const uint8_t core_order[HAKIOS_LOADER_CORE_ORDER_COUNT] = HAKIOS_LOADER_
 #define TIMER_PROBE         0
 #endif
 #ifndef MENU_DEFAULT_XNU
-#define MENU_DEFAULT_XNU    0
+#define MENU_DEFAULT_XNU    1
 #endif
 /*
  * 1: the kernel's text console on the screen (-v). It is a slow way to run -- scrolling reads
@@ -117,7 +117,7 @@ static const uint8_t core_order[HAKIOS_LOADER_CORE_ORDER_COUNT] = HAKIOS_LOADER_
 #endif
 /* More for the kernel's command line: cores, the clock (epoch=), whatever a run wants to try. */
 #ifndef XNU_EXTRA_ARGS
-#define XNU_EXTRA_ARGS      "cpus=1 fbscale=2 fbfit=3 dsu_ext=13414400:4571136,17993728:77824,18128896:188408"
+#define XNU_EXTRA_ARGS      "cpus=1 fbscale=2 fbfit=3"
 #endif
 /* The serial number the system is told (the device tree's serial-number): a placeholder, not any real device's.
  * A real build sets its own with -DXNU_SERIAL=..., which is never committed. */

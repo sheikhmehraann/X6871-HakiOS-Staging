@@ -529,6 +529,29 @@ dsu_read_bytes(uint64_t off, uint32_t len, void *dst)
 				uint64_t rel_512 = dsu_extents[i].sector + (sec512 - ext_base);
 				uint64_t ufs_lba = userdata_lba + (rel_512 >> 3);
 				uint32_t in_sec_off = (uint32_t)((rel_512 & 7u) * 512u + (off % 512ULL));
+				if (in_sec_off == 0 && len >= UFS_SECTOR) {
+					uint64_t rem_512 = dsu_extents[i].count - (sec512 - ext_base);
+					uint32_t ext_blks = (uint32_t)(rem_512 >> 3);
+					uint32_t want_blks = len / UFS_SECTOR;
+					if (want_blks > ext_blks) {
+						want_blks = ext_blks;
+					}
+					if (want_blks > UFS_MAX_BLOCKS) {
+						want_blks = UFS_MAX_BLOCKS;
+					}
+					if (want_blks > 0) {
+						uint32_t take = want_blks * UFS_SECTOR;
+						if (!ufs_read_blocks(ufs_lun, ufs_lba, want_blks, out)) {
+							kfree_data(blk, UFS_SECTOR);
+							return false;
+						}
+						out += take;
+						off += take;
+						len -= take;
+						found = true;
+						break;
+					}
+				}
 				uint32_t take = UFS_SECTOR - in_sec_off;
 				if (take > len) {
 					take = len;
@@ -565,6 +588,7 @@ ufs_strategy(struct buf *bp)
 	uint64_t off = (uint64_t)buf_blkno(bp) * 512ULL;
 	uint32_t len = (uint32_t)buf_count(bp);
 	void *addr = (void *)buf_dataptr(bp);
+	bool mapped = false;
 	if (!(buf_flags(bp) & B_READ)) {
 		buf_seterror(bp, EROFS);
 		buf_biodone(bp);
@@ -575,9 +599,22 @@ ufs_strategy(struct buf *bp)
 		buf_biodone(bp);
 		return;
 	}
+	if (addr == NULL && len > 0) {
+		caddr_t va = NULL;
+		if (buf_map(bp, &va) != 0 || va == NULL) {
+			buf_seterror(bp, EIO);
+			buf_biodone(bp);
+			return;
+		}
+		addr = va;
+		mapped = true;
+	}
 	lck_mtx_lock(ufs_lock);
 	bool ok = dsu_read_bytes(off, len, addr);
 	lck_mtx_unlock(ufs_lock);
+	if (mapped) {
+		buf_unmap(bp);
+	}
 	buf_setresid(bp, ok ? 0 : len);
 	if (!ok) {
 		buf_seterror(bp, EIO);
