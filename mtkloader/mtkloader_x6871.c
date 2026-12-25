@@ -117,7 +117,7 @@ static const uint8_t core_order[HAKIOS_LOADER_CORE_ORDER_COUNT] = HAKIOS_LOADER_
 #endif
 /* More for the kernel's command line: cores, the clock (epoch=), whatever a run wants to try. */
 #ifndef XNU_EXTRA_ARGS
-#define XNU_EXTRA_ARGS      "cpus=1"
+#define XNU_EXTRA_ARGS      "cpus=1 fbscale=2 fbfit=3 dsu_ext=13414400:4571136,17993728:77824,18128896:188408"
 #endif
 /* The serial number the system is told (the device tree's serial-number): a placeholder, not any real device's.
  * A real build sets its own with -DXNU_SERIAL=..., which is never committed. */
@@ -2211,6 +2211,8 @@ static void big_cores_clock(void)
 }
 #endif /* HAKIOS_LOADER_BIG_CORES_CLOCK */
 
+extern int64_t mtk_smc4(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
+
 static void __attribute__((noreturn)) run_xnu(void)
 {
 	struct payload_info pi;
@@ -2251,6 +2253,156 @@ static void __attribute__((noreturn)) run_xnu(void)
 	out(", entry ");
 	out_hex(kva_to_pa(entry_va));
 	out("\n");
+
+	out("ufshc 0x112b0000: CAP=");
+	out_hex(rd32(0x112b0000ULL));
+	out(" VER=");
+	out_hex(rd32(0x112b0008ULL));
+	out(" HCS=");
+	out_hex(rd32(0x112b0030ULL));
+	out(" HCE=");
+	out_hex(rd32(0x112b0034ULL));
+	out(" XOUFS=");
+	out_hex(rd32(0x112b0140ULL));
+	out("\n");
+
+	if (!(rd32(0x112b0030ULL) & 1u)) {
+		uint64_t sip = 0xc2000276ULL;
+		int64_t r_va09 = mtk_smc4(sip, 1u, 1u, 0);
+		if (r_va09 == -1) {
+			sip = 0x82000276ULL;
+			r_va09 = mtk_smc4(sip, 1u, 1u, 0);
+		}
+		int64_t r_rst0 = mtk_smc4(sip, 2u, 0u, 0);
+		dbg_delay_us(100);
+		int64_t r_rst1 = mtk_smc4(sip, 2u, 1u, 0);
+		dbg_delay_ms(10);
+		out("ufshc smc ");
+		out_hex(sip);
+		out(": va09=");
+		out_hex((uint64_t)r_va09);
+		out(" rst=");
+		out_hex((uint64_t)r_rst0);
+		out("/");
+		out_hex((uint64_t)r_rst1);
+		out("\n");
+
+		wr32(0x112b0140ULL, rd32(0x112b0140ULL) | 1u);
+		if (!(rd32(0x112b0034ULL) & 1u)) {
+			wr32(0x112b0034ULL, 1u);
+			for (uint32_t i = 0; i < 500000u && !(rd32(0x112b0034ULL) & 1u); i++) {
+				dbg_delay_us(1);
+			}
+		}
+		for (uint32_t i = 0; i < 100000u && !(rd32(0x112b0030ULL) & 8u); i++) {
+			dbg_delay_us(1);
+		}
+		wr32(0x112b0020ULL, rd32(0x112b0020ULL));
+		wr32(0x112b0094ULL, 0x155e0000u);
+		wr32(0x112b0098ULL, 0);
+		wr32(0x112b009cULL, 0);
+		wr32(0x112b0090ULL, 0x02u); /* DME_SET PA_LOCAL_TX_LCC_ENABLE = 0 */
+		for (uint32_t i = 0; i < 200000u && !(rd32(0x112b0020ULL) & (1u << 10)); i++) {
+			dbg_delay_us(1);
+		}
+		wr32(0x112b0020ULL, (1u << 10));
+		uint32_t lcc_res = rd32(0x112b0098ULL);
+		wr32(0x112b0094ULL, 0);
+		wr32(0x112b0098ULL, 0);
+		wr32(0x112b009cULL, 0);
+		wr32(0x112b0090ULL, 0x16u); /* DME_LINK_STARTUP */
+		for (uint32_t i = 0; i < 1000000u && !(rd32(0x112b0020ULL) & (1u << 10)); i++) {
+			dbg_delay_us(1);
+		}
+		wr32(0x112b0020ULL, (1u << 10));
+		uint32_t ls_res = rd32(0x112b0098ULL);
+		for (uint32_t i = 0; i < 500000u && (rd32(0x112b0030ULL) & 7u) != 7u; i++) {
+			dbg_delay_us(1);
+		}
+		out("ufshc bringup: lcc=");
+		out_hex(lcc_res);
+		out(" ls=");
+		out_hex(ls_res);
+		out(" HCS=");
+		out_hex(rd32(0x112b0030ULL));
+		out(" IS=");
+		out_hex(rd32(0x112b0020ULL));
+		out("\n");
+
+		/* Probe READ(10) LBA 1 on LUN 2 using low DRAM (< 4 GB) */
+		if ((rd32(0x112b0030ULL) & 7u) == 7u) {
+			uint64_t utrd_p = 0x49000000ULL;
+			uint64_t ucd_p = 0x49001000ULL;
+			uint64_t dma_p = 0x49002000ULL;
+			volatile uint32_t *utrd = (volatile uint32_t *)utrd_p;
+			volatile uint8_t *ucd = (volatile uint8_t *)ucd_p;
+			volatile uint8_t *dma = (volatile uint8_t *)dma_p;
+			memset((void *)utrd_p, 0, 0x3000);
+			wr32(0x112b0050ULL, (uint32_t)(utrd_p & 0xffffffffu));
+			wr32(0x112b0054ULL, (uint32_t)(utrd_p >> 32));
+			wr32(0x112b0060ULL, 1u);
+			for (int t = 0; t < 5; t++) {
+				memset((void *)ucd_p, 0, 2048);
+				if (t == 0) {
+					/* NOP OUT */
+					ucd[0] = 0x00u;
+				} else if (t == 1) {
+					/* QUERY SET_FLAG fDeviceInit (idn=1) */
+					ucd[0] = 0x16u;
+					ucd[5] = 0x81u; /* Standard Write Request */
+					ucd[12] = 0x06u; /* SET_FLAG */
+					ucd[13] = 0x01u; /* fDeviceInit */
+				} else {
+					ucd[0] = 0x01u;
+					ucd[1] = 0x40u;
+					ucd[2] = 2u;
+					ucd[14] = 0x10u; /* 4096 bytes */
+					ucd[16] = 0x28u; /* READ(10) */
+					ucd[21] = 1u;    /* LBA 1 */
+					ucd[24] = 1u;    /* 1 block */
+				}
+				volatile uint32_t *prdt = (volatile uint32_t *)(ucd_p + 1024);
+				prdt[0] = (uint32_t)(dma_p & 0xffffffffu);
+				prdt[1] = (uint32_t)(dma_p >> 32);
+				prdt[2] = 0;
+				prdt[3] = 4095u;
+				memset((void *)utrd_p, 0, 32);
+				utrd[0] = (t < 2) ? (1u << 28) : ((1u << 28) | (2u << 25));
+				utrd[2] = 0x0fu;
+				utrd[4] = (uint32_t)(ucd_p & 0xffffffffu);
+				utrd[5] = (uint32_t)(ucd_p >> 32);
+				utrd[6] = 0x00800080u;
+				utrd[7] = (t < 2) ? (0x100u << 16) : ((0x100u << 16) | 1u);
+				dcache_clean_range(utrd_p, 0x3000);
+				wr32(0x112b0058ULL, 1u);
+				for (uint32_t s = 0; s < 5000000u && (rd32(0x112b0058ULL) & 1u); s++) {
+					dbg_delay_us(1);
+				}
+				dcache_clean_range(utrd_p, 0x3000);
+				out("ufshc try ");
+				out_dec(t);
+				out(": ocs=");
+				out_hex(utrd[2] & 0xffu);
+				out(" op=");
+				out_hex(ucd[512]);
+				out(" resp=");
+				out_hex(ucd[512 + 6]);
+				out("/");
+				out_hex(ucd[512 + 7]);
+				out(" sense=");
+				out_hex(ucd[512 + 34] & 0xfu);
+				out("/");
+				out_hex(ucd[512 + 44]);
+				out(" magic=");
+				out_hex(*(volatile uint64_t *)dma);
+				out("\n");
+				if (t >= 2 && (utrd[2] & 0xffu) == 0 && ucd[512 + 7] == 0) {
+					break;
+				}
+				dbg_delay_ms(20);
+			}
+		}
+	}
 
 	find_syms(pi.kernel, &s);
 	xsyms = s;
