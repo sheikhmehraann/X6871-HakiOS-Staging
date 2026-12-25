@@ -1,0 +1,139 @@
+name: build-x6871
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'soc/**'
+      - 'boards/**'
+      - 'kernel/**'
+      - '.github/workflows/build-x6871.yml'
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout staging-repo
+        uses: actions/checkout@v4
+        with:
+          path: staging-repo
+
+      - name: Install host tools
+        run: |
+          brew install gawk llvm lld xz ldid
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch iPhoneOS 16.5 SDK
+        run: |
+          mkdir -p "$HOME/theos/sdks"
+          curl -sL "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz" -o /tmp/sdk.tar.xz
+          tar -xf /tmp/sdk.tar.xz -C "$HOME/theos/sdks"
+          rm -f /tmp/sdk.tar.xz
+          ls -la "$HOME/theos/sdks/iPhoneOS16.5.sdk/usr/include" > /dev/null
+
+      - name: Clone xnu-kernel-mtk-helio and apply X6871 configs
+        run: |
+          git clone --depth 1 https://github.com/oosexgang/xnu-kernel-mtk-helio.git xnu-kernel-mtk-helio
+          cp staging-repo/soc/mt6895.toml xnu-kernel-mtk-helio/soc/mt6895.toml
+          mkdir -p xnu-kernel-mtk-helio/devices/x6871
+          cp -r staging-repo/boards/x6871/* xnu-kernel-mtk-helio/devices/x6871/
+          cp staging-repo/kernel/mtk_ufs_dsu.c xnu-kernel-mtk-helio/kernel/overlay/bsd/dev/mtk_emmc.c
+          cd xnu-kernel-mtk-helio
+          python3 tools/boards.py check
+          python3 tools/boards.py gen
+
+      - name: Assemble and build XNU kernel
+        run: |
+          cd xnu-kernel-mtk-helio
+          kernel/assemble.sh ../xnu-8796-hakios
+          kernel/deps/setup.sh
+          kernel/build.sh -j"$(sysctl -n hw.logicalcpu)" -k
+          ls -lh ../xnu-8796-hakios/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837
+
+      - name: Build X6871 loader
+        env:
+          HAKIOS_BOARD: x6871
+        run: |
+          cd xnu-kernel-mtk-helio
+          loader/build.sh
+          ls -lh build/loader/mtkloader.bin
+
+      - name: Build userland root.apfs and XNUP payload
+        run: |
+          cd xnu-kernel-mtk-helio
+          userland/build.sh
+          python3 loader/mkpayload.py -o ../payload.bin \
+            kernel=../xnu-8796-hakios/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837 \
+            ramdisk=userland/root.apfs \
+            --cmdline "debug=0x8 serial=3 rd=md0 cpus=1"
+          ls -lh userland/root.apfs ../payload.bin
+
+      - name: Collect build artifacts
+        run: |
+          mkdir -p out
+          cp xnu-8796-hakios/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837 out/
+          cp xnu-kernel-mtk-helio/build/loader/mtkloader.bin out/
+          cp xnu-kernel-mtk-helio/userland/root.apfs out/
+          cp payload.bin out/
+          cp xnu-kernel-mtk-helio/build/boards/x6871/hakios_platform.h out/
+          cp xnu-kernel-mtk-helio/build/boards/hakios_board_table.h out/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: x6871-xnu-and-loader
+          path: out/*
+
+  build-system-apfs:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout staging-repo
+        uses: actions/checkout@v4
+        with:
+          path: staging-repo
+
+      - name: Install host tools
+        run: |
+          brew install gawk llvm lld xz ldid sevenzip
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch iPhoneOS 16.5 SDK
+        run: |
+          mkdir -p "$HOME/theos/sdks"
+          curl -sL "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz" -o /tmp/sdk.tar.xz
+          tar -xf /tmp/sdk.tar.xz -C "$HOME/theos/sdks"
+          rm -f /tmp/sdk.tar.xz
+
+      - name: Clone xnu-kernel-mtk-helio and build tools
+        run: |
+          git clone --depth 1 https://github.com/oosexgang/xnu-kernel-mtk-helio.git xnu-kernel-mtk-helio
+          cd xnu-kernel-mtk-helio
+          kernel/deps/setup.sh
+
+      - name: Fetch iOS 16.5 system files
+        run: |
+          cd xnu-kernel-mtk-helio
+          system/fetch.sh
+
+      - name: Build system.apfs
+        run: |
+          cd xnu-kernel-mtk-helio
+          SYSTEM=1 userland/build.sh
+          ls -lh userland/system.apfs
+
+      - name: Upload system.apfs to Gofile
+        run: |
+          SRV=$(curl -s https://api.gofile.io/servers | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['servers'][0]['name'])")
+          echo "Uploading to $SRV.gofile.io"
+          curl -f -sS -F "file=@xnu-kernel-mtk-helio/userland/system.apfs" "https://${SRV}.gofile.io/contents/uploadfile" | tee gofile.json
+          python3 -c "import json; d=json.load(open('gofile.json'))['data']; print('DOWNLOAD_PAGE:', d['downloadPage'])"
+
+      - name: Upload gofile link artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: x6871-system-apfs-link
+          path: gofile.json

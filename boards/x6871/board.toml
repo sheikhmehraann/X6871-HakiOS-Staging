@@ -1,0 +1,46 @@
+name = "x6871"
+description = "Infinix GT 20 Pro (X6871, MT6895)"
+soc = "mt6895"
+features = ["display-ovl-flip"]
+
+[loader]
+kernel_load = 0x40000000
+chain_stub = 0x4a000000
+xnu_base = 0x140000000
+xnu_size = 0x80000000
+marker = 0x13ffff000
+panic_log = 0x13f800000
+panic_log_size = 0x00080000
+scratch = 0x13f000000
+test_buffer = 0x13e000000
+core_order = [0, 7, 6, 5, 4, 3, 2, 1]
+system_partition = "xnusys"
+
+[ramoops]
+console = 0x480af000
+console_size = 0x00040000
+pmsg = 0x480f0000
+pmsg_size = 0x00080000
+
+[display]
+fb_base = 0xfe140000
+fb_size = 0x01eb0000
+fb_pitch = 4352
+width = 1080
+height = 2400
+
+[fbdiag]
+marker = 0x13ffff100
+probes = [0xfe140000]
+
+[connsys]
+emi = 0x8e500000
+emi_size = 0x00800000
+wifi_dma = 0x0
+wifi_dma_size = 0x0
+
+[boot]
+android_device = "Infinix-X6871"
+cpus = 1
+seconds = 120
+bootargs = ["emmc_root=1"]

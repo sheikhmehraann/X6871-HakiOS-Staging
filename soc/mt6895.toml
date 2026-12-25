@@ -1,0 +1,43 @@
+name = "mt6895"
+description = "MediaTek Dimensity 8100 / 8200 (MT6895)"
+
+[platform]
+io_base = 0x0c000000
+io_size = 0x11000000
+gic_dist = 0x0c000000
+gic_redist = 0x0c040000
+uart0 = 0x11002000
+cores = 8
+core_shift = 8
+big_cores = [4, 5, 6, 7]
+psci = "smc"
+debug_core0 = 0x0
+
+[blocks]
+topckgen = 0x10000000
+infracfg_ao = 0x10001000
+gpio = 0x10005000
+apmixed = 0x1000c000
+spm = 0x1c001000
+toprgu = 0x1c007000
+keypad = 0x1c00e000
+scp_sram = 0x1c400000
+scp_cfg = 0x1c724000
+scp_clkctrl = 0x1c721000
+spi2 = 0x11012000
+msdc0 = 0x11240000
+mali = 0x13000000
+mfgcfg = 0x13fbf000
+mmsys = 0x14000000
+disp_mutex0 = 0x14001000
+disp_ovl0 = 0x14002000
+conn = 0x18000000
+conn_mcu = 0x18001000
+conn_hif_on = 0x18000000
+conn_top_misc_off = 0x18001000
+btif = 0x1100a000
+ap_dma_btif_tx = 0x11300c00
+
+[cpufreq]
+armpll_big_con1 = 0x0000
+big_mhz = 2171
