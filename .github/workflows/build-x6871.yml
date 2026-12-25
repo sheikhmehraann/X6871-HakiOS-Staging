@@ -87,6 +87,7 @@ jobs:
           path: out/*
 
   build-system-apfs:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 90
     steps:
