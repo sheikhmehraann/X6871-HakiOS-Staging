@@ -26,6 +26,7 @@ extern void flush_dcache(vm_offset_t va, unsigned length, int phys);
 #define UFS_SECTOR          4096u
 #define UFS_MAX_BLOCKS      64u
 
+#define UFSHC_HCS           0x30u
 #define UFSHC_UTRLBA        0x50u
 #define UFSHC_UTRLBAU       0x54u
 #define UFSHC_UTRLDBR       0x58u
@@ -220,17 +221,20 @@ static bool
 find_dsu_extents(void)
 {
 	uint64_t meta_lba = 0, meta_blocks = 0;
+	printf("ufs_dsu: HCS=0x%x UTRLRSR=0x%x\n", ufs_rd(UFSHC_HCS), ufs_rd(UFSHC_UTRLRSR));
 	if (!find_gpt_part(ufs_lun, "metadata", &meta_lba, &meta_blocks) ||
 	    !find_gpt_part(ufs_lun, "userdata", &userdata_lba, &userdata_blocks)) {
+		printf("ufs_dsu: GPT lookup failed (meta=%llu userdata=%llu)\n", meta_lba, userdata_lba);
 		return false;
 	}
+	printf("ufs_dsu: meta=%llu+%llu userdata=%llu+%llu\n", meta_lba, meta_blocks, userdata_lba, userdata_blocks);
 	uint8_t *buf = kalloc_data(UFS_SECTOR * 16, Z_WAITOK);
 	if (buf == NULL) {
 		return false;
 	}
 	uint64_t userdata_512 = userdata_blocks * (UFS_SECTOR / 512u);
-	uint64_t scan_limit = meta_blocks > 4096 ? 4096 : meta_blocks;
-	for (uint64_t off = 0; off + 4 <= scan_limit; off += 16) {
+	uint64_t scan_limit = meta_blocks > 16384 ? 16384 : meta_blocks;
+	for (uint64_t off = 0; off + 2 <= scan_limit; off += 15) {
 		uint32_t chunk = (uint32_t)(scan_limit - off > 16 ? 16 : scan_limit - off);
 		if (!ufs_read_blocks(ufs_lun, meta_lba + off, chunk, buf)) {
 			continue;
