@@ -163,8 +163,33 @@ ufs_init_link(void)
 	return false;
 }
 
+static void
+ufs_io_zero(volatile void *p, uint32_t bytes)
+{
+	volatile uint32_t *w = (volatile uint32_t *)p;
+	for (uint32_t i = 0; i < bytes / 4; i++) {
+		w[i] = 0;
+	}
+}
+
+static void
+ufs_io_read(void *dst, const volatile void *src, uint32_t bytes)
+{
+	uint8_t *d = (uint8_t *)dst;
+	const volatile uint32_t *s = (const volatile uint32_t *)src;
+	uint32_t words = bytes / 4;
+	for (uint32_t i = 0; i < words; i++) {
+		uint32_t v = s[i];
+		d[0] = (uint8_t)v;
+		d[1] = (uint8_t)(v >> 8);
+		d[2] = (uint8_t)(v >> 16);
+		d[3] = (uint8_t)(v >> 24);
+		d += 4;
+	}
+}
+
 static bool
-ufs_wait_utrd(uint32_t *utrd, uint8_t *ucd)
+ufs_wait_utrd(volatile uint32_t *utrd)
 {
 	uint32_t spin = 0;
 	if (!(ufs_rd(UFSHC_UTRLRSR) & 1u)) {
@@ -187,45 +212,47 @@ static bool
 ufs_device_init(void)
 {
 	for (int i = 0; i < 10; i++) {
-		bzero(ucd_buf, 2048);
+		ufs_io_zero(ucd_buf, 2048);
 		ucd_buf[0] = 0x00u; /* NOP OUT */
-		bzero(utrd_buf, 32);
+		ufs_io_zero(utrd_buf, 32);
 		utrd_buf[0] = UTRD_CT_UFS;
 		utrd_buf[2] = 0x0fu;
 		utrd_buf[4] = (uint32_t)(ucd_pa & 0xffffffffu);
 		utrd_buf[5] = (uint32_t)(ucd_pa >> 32);
 		utrd_buf[6] = ((UCD_RESPONSE / 4) & 0xffffu) | (((UCD_RESPONSE / 4) & 0xffffu) << 16);
 		utrd_buf[7] = (UCD_PRDT / 4) << 16;
-		if (ufs_wait_utrd(utrd_buf, ucd_buf) && ucd_buf[UCD_RESPONSE] == 0x20u) {
+		if (ufs_wait_utrd(utrd_buf) && ucd_buf[UCD_RESPONSE] == 0x20u) {
 			break;
 		}
 		delay(10000);
 	}
-	bzero(ucd_buf, 2048);
+	ufs_io_zero(ucd_buf, 2048);
 	ucd_buf[0] = 0x16u; /* QUERY SET_FLAG fDeviceInit */
+	ucd_buf[1] = 0x81u; /* Standard Write Request */
 	ucd_buf[12] = 0x06u;
 	ucd_buf[13] = 0x01u;
-	bzero(utrd_buf, 32);
+	ufs_io_zero(utrd_buf, 32);
 	utrd_buf[0] = UTRD_CT_UFS;
 	utrd_buf[2] = 0x0fu;
 	utrd_buf[4] = (uint32_t)(ucd_pa & 0xffffffffu);
 	utrd_buf[5] = (uint32_t)(ucd_pa >> 32);
 	utrd_buf[6] = ((UCD_RESPONSE / 4) & 0xffffu) | (((UCD_RESPONSE / 4) & 0xffffu) << 16);
 	utrd_buf[7] = (UCD_PRDT / 4) << 16;
-	ufs_wait_utrd(utrd_buf, ucd_buf);
+	ufs_wait_utrd(utrd_buf);
 	for (int i = 0; i < 100; i++) {
-		bzero(ucd_buf, 2048);
+		ufs_io_zero(ucd_buf, 2048);
 		ucd_buf[0] = 0x16u; /* QUERY READ_FLAG fDeviceInit */
+		ucd_buf[1] = 0x01u; /* Standard Read Request */
 		ucd_buf[12] = 0x05u;
 		ucd_buf[13] = 0x01u;
-		bzero(utrd_buf, 32);
+		ufs_io_zero(utrd_buf, 32);
 		utrd_buf[0] = UTRD_CT_UFS;
 		utrd_buf[2] = 0x0fu;
 		utrd_buf[4] = (uint32_t)(ucd_pa & 0xffffffffu);
 		utrd_buf[5] = (uint32_t)(ucd_pa >> 32);
 		utrd_buf[6] = ((UCD_RESPONSE / 4) & 0xffffu) | (((UCD_RESPONSE / 4) & 0xffffu) << 16);
 		utrd_buf[7] = (UCD_PRDT / 4) << 16;
-		if (ufs_wait_utrd(utrd_buf, ucd_buf) && ucd_buf[UCD_RESPONSE + 23] == 0) {
+		if (ufs_wait_utrd(utrd_buf) && ucd_buf[UCD_RESPONSE + 23] == 0) {
 			return true;
 		}
 		delay(10000);
@@ -237,15 +264,15 @@ static bool
 ufs_read_blocks_once(uint8_t lun, uint64_t lba, uint32_t count, void *dst, uint8_t *scsi_status)
 {
 	uint32_t bytes = count * UFS_SECTOR;
-	uint8_t *cmd = ucd_buf;
-	uint32_t *prdt = (uint32_t *)(ucd_buf + UCD_PRDT);
+	volatile uint8_t *cmd = ucd_buf;
+	volatile uint32_t *prdt = (volatile uint32_t *)(ucd_buf + UCD_PRDT);
 	uint32_t spin = 0;
 
 	if (count == 0 || count > UFS_MAX_BLOCKS) {
 		return false;
 	}
 
-	bzero(cmd, 64);
+	ufs_io_zero(cmd, 64);
 	cmd[0] = UPIU_COMMAND;
 	cmd[1] = UPIU_FLAG_READ;
 	cmd[2] = lun;
@@ -266,7 +293,7 @@ ufs_read_blocks_once(uint8_t lun, uint64_t lba, uint32_t count, void *dst, uint8
 	prdt[2] = 0;
 	prdt[3] = bytes - 1;
 
-	bzero(utrd_buf, 32);
+	ufs_io_zero(utrd_buf, 32);
 	utrd_buf[0] = UTRD_CT_UFS | UTRD_DD_IN;
 	utrd_buf[2] = 0x0f;
 	utrd_buf[4] = (uint32_t)(ucd_pa & 0xffffffffu);
@@ -274,9 +301,7 @@ ufs_read_blocks_once(uint8_t lun, uint64_t lba, uint32_t count, void *dst, uint8
 	utrd_buf[6] = ((UCD_RESPONSE / 4) & 0xffffu) | (((UCD_RESPONSE / 4) & 0xffffu) << 16);
 	utrd_buf[7] = ((UCD_PRDT / 4) << 16) | 1u;
 
-	flush_dcache((vm_offset_t)ucd_buf, 2048, 0);
-	flush_dcache((vm_offset_t)utrd_buf, 64, 0);
-	ufs_dcache_inv((vm_offset_t)dma_buf, bytes);
+	__asm__ volatile("dsb sy" ::: "memory");
 
 	if (!(ufs_rd(UFSHC_UTRLRSR) & 1u)) {
 		ufs_wr(UFSHC_UTRLBA, (uint32_t)(utrd_pa & 0xffffffffu));
@@ -289,9 +314,7 @@ ufs_read_blocks_once(uint8_t lun, uint64_t lba, uint32_t count, void *dst, uint8
 			return false;
 		}
 	}
-	ufs_dcache_inv((vm_offset_t)utrd_buf, 64);
-	ufs_dcache_inv((vm_offset_t)ucd_buf + UCD_RESPONSE, 64);
-	ufs_dcache_inv((vm_offset_t)dma_buf, bytes);
+	__asm__ volatile("dsb sy" ::: "memory");
 
 	if ((utrd_buf[2] & 0xffu) != 0) {
 		*scsi_status = 0xff;
@@ -301,7 +324,7 @@ ufs_read_blocks_once(uint8_t lun, uint64_t lba, uint32_t count, void *dst, uint8
 	if (*scsi_status != 0) {
 		return false;
 	}
-	memcpy(dst, dma_buf, bytes);
+	ufs_io_read(dst, dma_buf, bytes);
 	return true;
 }
 
