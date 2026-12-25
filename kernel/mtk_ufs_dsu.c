@@ -592,8 +592,13 @@ ufs_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int flags, __un
 	case DKIOCGETBLOCKSIZE:
 		*(uint32_t *)data = 512;
 		return 0;
+	case DKIOCSETBLOCKSIZE:
+		return *(uint32_t *)data == 512 ? 0 : EINVAL;
 	case DKIOCGETBLOCKCOUNT:
 		*(uint64_t *)data = dsu_total_bytes / 512ULL;
+		return 0;
+	case DKIOCISWRITABLE:
+		*(uint32_t *)data = 0;
 		return 0;
 	case DKIOCGETMAXBLOCKCOUNTREAD:
 		*(uint64_t *)data = (UFS_MAX_BLOCKS * UFS_SECTOR) / 512u;
